@@ -109,6 +109,52 @@ def _make_tmp_paths():
     if not tmp_path.exists():
         tmp_path.mkdir()
 
+def _apply_custom_browser_tweaks(source_tree, app_name="FireFoxedChromium", company_name="Hi_greaty", cache_size_bytes=524288000):
+    """
+    Injects default flags, isolates Windows registry keys, and disables Windows policy loading.
+    """
+    get_logger().info('Applying custom browser tweaks (flags, registry keys, no policies)...')
+
+    # 1. Inject default command-line flags (--no-proxy-server & --disk-cache-size)
+    main_delegate = source_tree / 'chrome' / 'app' / 'chrome_main_delegate.cc'
+    if main_delegate.exists():
+        content = main_delegate.read_text(encoding=ENCODING)
+        target = 'base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();'
+        injection = (
+            f'{target}\n'
+            f'  if (!command_line->HasSwitch("no-proxy-server"))\n'
+            f'    command_line->AppendSwitch("no-proxy-server");\n'
+            f'  if (!command_line->HasSwitch("disk-cache-size"))\n'
+            f'    command_line->AppendSwitchASCII("disk-cache-size", "{cache_size_bytes}");'
+        )
+        if target in content and 'no-proxy-server' not in content:
+            main_delegate.write_text(content.replace(target, injection, 1), encoding=ENCODING)
+
+    # 2. Customize Windows Registry Keys & Branding
+    install_modes = source_tree / 'chrome' / 'install_static' / 'chromium_install_modes.cc'
+    if install_modes.exists():
+        content = install_modes.read_text(encoding=ENCODING)
+        # Replace registry install path & product name
+        content = content.replace('L"Chromium"', f'L"{app_name}"')
+        # 3. Disable Windows Policies by pointing policy registry path to an isolated non-existent key
+        content = content.replace(
+            f'L"Software\\\\Policies\\\\{app_name}"',
+            f'L"Software\\\\{company_name}\\\\{app_name}\\\\DisabledPolicies"'
+        )
+        content = content.replace(
+            'L"Software\\\\Policies\\\\Chromium"',
+            f'L"Software\\\\{company_name}\\\\{app_name}\\\\DisabledPolicies"'
+        )
+        install_modes.write_text(content, encoding=ENCODING)
+
+    branding_file = source_tree / 'chrome' / 'app' / 'theme' / 'chromium' / 'BRANDING'
+    if branding_file.exists():
+        content = branding_file.read_text(encoding=ENCODING)
+        content = re.sub(r'^COMPANY_FULLNAME=.*$', f'COMPANY_FULLNAME={company_name}', content, flags=re.MULTILINE)
+        content = re.sub(r'^COMPANY_SHORTNAME=.*$', f'COMPANY_SHORTNAME={company_name}', content, flags=re.MULTILINE)
+        content = re.sub(r'^PRODUCT_FULLNAME=.*$', f'PRODUCT_FULLNAME={app_name}', content, flags=re.MULTILINE)
+        content = re.sub(r'^PRODUCT_SHORTNAME=.*$', f'PRODUCT_SHORTNAME={app_name}', content, flags=re.MULTILINE)
+        branding_file.write_text(content, encoding=ENCODING)
 
 def main():
     """CLI Entrypoint"""
@@ -244,6 +290,23 @@ def main():
             source_tree,
             None
         )
+                # Substitute domains
+        domain_substitution_list = (_ROOT_DIR / 'ungoogled-chromium' / 'domain_substitution.list') if args.tarball else (_ROOT_DIR  / 'domain_substitution.list')
+        domain_substitution.apply_substitution(
+            _ROOT_DIR / 'ungoogled-chromium' / 'domain_regex.list',
+            domain_substitution_list,
+            source_tree,
+            None
+        )
+
+        # Apply custom flags, unique registry keys, and policy disablement
+        _apply_custom_browser_tweaks(
+            source_tree,
+            app_name="YourBrowserName",
+            company_name="YourCompanyName",
+            cache_size_bytes=524288000  # 500 MB
+        )
+
 
     # Check if rust-toolchain folder has been populated
     HOST_CPU_IS_64BIT = sys.maxsize > 2**32
